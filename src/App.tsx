@@ -27,6 +27,41 @@ export default function App(){
 const[active,setActive]=useState("Overview"),[menuOpen,setMenuOpen]=useState(false),[showUpload,setShowUpload]=useState(false),[notice,setNotice]=useState(""),[fileName,setFileName]=useState(""),[rows,setRows]=useState<WaterRow[]>([]),[headers,setHeaders]=useState<string[]>([]),[errors,setErrors]=useState<string[]>([]),[seed,setSeed]=useState(42),[hasRun,setHasRun]=useState(false);
 
 const [storageReady,setStorageReady]=useState(false);
+const [benchmarkRows,setBenchmarkRows]=useState<WaterRow[]>([]);
+const [benchmarkHeaders,setBenchmarkHeaders]=useState<string[]>([]);
+const [benchmarkError,setBenchmarkError]=useState("");
+
+useEffect(()=>{
+  let cancelled=false;
+
+  async function loadBenchmark(){
+    try{
+      const response=await fetch(
+        import.meta.env.BASE_URL+"data/water-potability.csv"
+      );
+
+      if(!response.ok)
+        throw new Error("Benchmark dataset unavailable");
+
+      const parsed=parseWaterCsv(await response.text());
+
+      if(parsed.rejected || !parsed.rows.length)
+        throw new Error("Benchmark dataset invalid");
+
+      if(!cancelled){
+        setBenchmarkRows(parsed.rows);
+        setBenchmarkHeaders(parsed.headers);
+      }
+    }catch(error){
+      if(!cancelled)
+        setBenchmarkError(String(error));
+    }
+  }
+
+  loadBenchmark();
+  return ()=>{cancelled=true};
+},[]);
+
 const [savingDataset,setSavingDataset]=useState(false);
 
 useEffect(()=>{
@@ -164,14 +199,32 @@ return <div className={styles.shell}>
     
 
 {active==="Model lab"&&
-  <Suspense fallback={<div className={styles.emptyState}>Loading workspace...</div>}><ModelDiagnostics
+  <Suspense fallback={<div className={styles.emptyState}>Loading workspace...</div>}><div className={styles.panel}>
+  <strong>ML benchmark dataset</strong>
+  <p className={styles.sourceIntro}>
+    {benchmarkError || (
+      benchmarkRows.length
+      ? benchmarkRows.length+" labeled benchmark records loaded. Punjab field data remains separate."
+      : "Loading benchmark dataset..."
+    )}
+  </p>
+</div><ModelDiagnostics
     key={fileName+":"+rows.length+":"+seed}
-    rows={rows}
-    headers={headers}
+    rows={benchmarkRows}
+    headers={benchmarkHeaders}
     seed={seed}
   /></Suspense>}
 {active==="AI prediction"&&
-    <Suspense fallback={<div className={styles.emptyState}>Loading workspace...</div>}><Predictor rows={rows} headers={headers}/></Suspense>}
+    <Suspense fallback={<div className={styles.emptyState}>Loading workspace...</div>}><div className={styles.panel}>
+  <strong>ML benchmark dataset</strong>
+  <p className={styles.sourceIntro}>
+    {benchmarkError || (
+      benchmarkRows.length
+      ? benchmarkRows.length+" labeled benchmark records loaded. Punjab field data remains separate."
+      : "Loading benchmark dataset..."
+    )}
+  </p>
+</div><Predictor rows={benchmarkRows} headers={benchmarkHeaders}/></Suspense>}
     {active==="Test advisor"&&
   <Suspense fallback={<div className={styles.emptyState}>Loading workspace...</div>}><TestAdvisor rows={rows} headers={headers}/></Suspense>}
 {active==="Reports"&&
