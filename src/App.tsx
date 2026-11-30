@@ -128,7 +128,7 @@ useEffect(()=>{
   return ()=>{cancelled=true;};
 },[]);
 
-const summaries=useMemo(()=>summarize(rows,headers),[rows,headers]),assessments=useMemo(()=>assessRows(rows,headers),[rows,headers]),benchmark=useMemo(()=>hasRun?runBenchmark(rows,headers,seed):null,[hasRun,rows,headers,seed]),advice=useMemo(()=>nextTestAdvice(rows,headers),[rows,headers]);
+const summaries=useMemo(()=>summarize(rows,headers),[rows,headers]),assessments=useMemo(()=>assessRows(rows,headers),[rows,headers]),benchmark=useMemo(()=>hasRun&&benchmarkRows.length>0?runBenchmark(benchmarkRows,benchmarkHeaders,seed):null,[hasRun,benchmarkRows,benchmarkHeaders,seed]),advice=useMemo(()=>nextTestAdvice(rows,headers),[rows,headers]);
 const missing=summaries.reduce((s,c)=>s+c.missing,0),missingPct=rows.length&&headers.length?missing/(rows.length*headers.length)*100:0,counts={unsafe:assessments.filter(x=>x.status==="UNSAFE").length,pass:assessments.filter(x=>x.status==="SCREENING-PASS").length,indeterminate:assessments.filter(x=>x.status==="INDETERMINATE").length};
 const copy:Record<string,string[]>={
     Reports:["Evidence ready for reporting.","Generate and export comprehensive water-quality assessments."],
