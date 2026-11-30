@@ -1,0 +1,377 @@
+export type WaterRow = Record<string, number | string | null>;
+export type ColumnSummary = {name:string;present:number;missing:number;missingPct:number;mean:number|null;min:number|null;max:number|null};
+export type MetricSet = {accuracy:number;precision:number;recall:number;f1:number;specificity:number;tp:number;tn:number;fp:number;fn:number};
+export type Experiment = {method:string;evaluated:number;metrics:MetricSet|null;note:string};
+const aliases:Record<string,string[]>={ph:["ph","p_h"],hardness:["hardness","total_hardness"],solids:["solids","tds","total_dissolved_solids"],chloramines:["chloramines"],sulfate:["sulfate","sulphate"],conductivity:["conductivity","electrical_conductivity","ec"],organic_carbon:["organic_carbon","organiccarbon","toc"],trihalomethanes:["trihalomethanes","thm"],turbidity:["turbidity"],potability:["potability","label","target","safe","is_potable"]};
+const num=(v:unknown):number|null=>{if(v===null||v===undefined||String(v).trim()==="")return null;const n=Number(String(v).replace(/,/g,""));return Number.isFinite(n)?n:null};
+export function parseWaterCsv(text:string){const lines=text.replace(/^\uFEFF/,"").split(/\r?\n/).filter(x=>x.trim());if(lines.length<2)return{rows:[] as WaterRow[],headers:[] as string[],errors:["CSV needs a header and at least one data row."]};const parse=(line:string)=>{const out:string[]=[];let s="",q=false;for(let i=0;i<line.length;i++){const c=line[i];if(c==='"'&&line[i+1]==='"'&&q){s+='"';i++}else if(c==='"')q=!q;else if(c===","&&!q){out.push(s.trim());s=""}else s+=c}out.push(s.trim());return out};const headers=parse(lines[0]).map((h,i)=>h.replace(/^"|"$/g,"")||`column_${i+1}`);const errors:string[]=[];const rows=lines.slice(1).flatMap((line,i)=>{const cells=parse(line);if(cells.length!==headers.length){errors.push(`Row ${i+2}: expected ${headers.length} columns, found ${cells.length}.`);return []}const r:WaterRow={};headers.forEach((h,j)=>r[h]=cells[j]===""?null:(num(cells[j])??cells[j]));return[r]});return{rows,headers,errors:errors.slice(0,20)}}
+export function resolveColumns(headers:string[]){const found:Record<string,string>={};for(const [key,alts]of Object.entries(aliases)){const col=headers.find(h=>alts.some(a=>a.replace(/[^a-z0-9]/g,"")===h.toLowerCase().replace(/[^a-z0-9]/g,"")));if(col)found[key]=col}return found}
+export function summarize(rows:WaterRow[],headers:string[]):ColumnSummary[]{return headers.map(name=>{const vals=rows.map(r=>num(r[name])).filter((v):v is number=>v!==null);const missing=rows.filter(r=>
+      r[name]===null ||
+      r[name]===undefined ||
+      String(r[name]).trim()===""
+    ).length;return{name,present:rows.length-missing,missing,missingPct:rows.length?missing/rows.length*100:0,mean:vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null,min:vals.length?Math.min(...vals):null,max:vals.length?Math.max(...vals):null}})}
+export function assessRows(rows:WaterRow[],headers:string[]){const c=resolveColumns(headers);const limits:Record<string,[number,number]>={ph:[6.5,8.5],turbidity:[0,5],fluoride:[0,1.5],nitrate:[0,45],arsenic:[0,.01],chloride:[0,250],sulfate:[0,200],hardness:[0,200],solids:[0,500],iron:[0,.3]};return rows.map((r,index)=>{const violations:string[]=[];let tested=0;for(const[k,[lo,hi]]of Object.entries(limits)){const col=c[k]||headers.find(h=>h.toLowerCase().replace(/[^a-z0-9]/g,"")===k);if(col){const v=num(r[col]);if(v!==null){tested++;if(v<lo||v>hi)violations.push(`${col} outside screening range (${lo}–${hi})`)}}}
+const incomplete = headers.some(h => {
+  const value = r[h];
+  return value === null || value === undefined || String(value).trim() === "";
+});
+return{index:index+1,status:violations.length?"UNSAFE":tested>=3&&!incomplete?"SCREENING-PASS":"INDETERMINATE",tested,violations}})}
+const sigmoid=(z:number)=>1/(1+Math.exp(-Math.max(-30,Math.min(30,z))));
+
+function fit(x: number[][], y: number[]) {
+  const n = x.length;
+  const p = x[0]?.length || 0;
+
+  const means = Array.from({length:p}, (_,j) =>
+    x.reduce((s,r)=>s+r[j],0)/n
+  );
+
+  const scales = means.map((m,j) =>
+    Math.sqrt(
+      x.reduce((s,r)=>s+(r[j]-m)**2,0)/n
+    ) || 1
+  );
+
+  const X = x.map(r =>
+    r.map((v,j)=>(v-means[j])/scales[j])
+  );
+
+  const positives = y.filter(v=>v===1).length;
+  const negatives = n-positives;
+
+  const positiveWeight = n/(2*Math.max(1,positives));
+  const negativeWeight = n/(2*Math.max(1,negatives));
+
+  const w = Array(p+1).fill(0);
+  const lossHistory: number[] = [];
+
+  const learningRate = 0.05;
+  const regularization = 0.001;
+
+  for(let epoch=0; epoch<500; epoch++){
+    const g = Array(p+1).fill(0);
+    let loss = 0;
+
+    X.forEach((r,i)=>{
+      const z = w[0]+r.reduce(
+        (s,v,j)=>s+w[j+1]*v,0
+      );
+
+      const probability = sigmoid(z);
+      const weight = y[i]===1
+        ?positiveWeight:negativeWeight;
+
+      const error = (probability-y[i])*weight;
+
+      g[0] += error;
+
+      r.forEach((v,j)=>{
+        g[j+1] += error*v;
+      });
+
+      loss -= weight*(
+        y[i]*Math.log(Math.max(probability,1e-12))+
+        (1-y[i])*Math.log(
+          Math.max(1-probability,1e-12)
+        )
+      );
+    });
+
+    w.forEach((_,j)=>{
+      const penalty = j===0
+        ?0:regularization*w[j];
+
+      w[j] -= learningRate*(g[j]/n+penalty);
+    });
+
+    if(epoch%10===0){
+      lossHistory.push(loss/n);
+    }
+  }
+
+  return {
+    weights:w,
+    means,
+    scales,
+    lossHistory,
+    predict:(r:number[])=>sigmoid(
+      w[0]+r.reduce(
+        (s,v,j)=>s+w[j+1]*(v-means[j])/scales[j],0
+      )
+    )
+  };
+}
+
+function metrics(y:number[],p:number[]):MetricSet{let tp=0,tn=0,fp=0,fn=0;y.forEach((v,i)=>{if(v===1&&p[i]===1)tp++;else if(v===0&&p[i]===0)tn++;else if(v===0)fp++;else fn++});const precision=tp/(tp+fp)||0,recall=tp/(tp+fn)||0;return{accuracy:(tp+tn)/(y.length||1),precision,recall,f1:2*precision*recall/(precision+recall||1),specificity:tn/(tn+fp)||0,tp,tn,fp,fn}}
+
+export function runBenchmark(
+  rows: WaterRow[],
+  headers: string[],
+  seed = 42
+) {
+  const c = resolveColumns(headers);
+  const label = c.potability;
+
+  const features = Object.keys(c)
+    .filter(k => k !== "potability")
+    .map(k => c[k]);
+
+  const empty = (message: string) => ({
+    experiments: [] as Experiment[],
+    featureColumns: features,
+    labelNote: message,
+    curve: [] as {
+      missingPct: number;
+      recall: number | null;
+    }[]
+  });
+
+  if (!label || features.length < 2)
+    return empty("Binary labels and numeric features required.");
+
+  const usable = rows.flatMap(r => {
+    const value = num(r[label]);
+    return value === 0 || value === 1
+      ? [{r, y: value === 0 ? 1 : 0}]
+      : [];
+  });
+
+  if (usable.length < 30)
+    return empty("At least 30 labelled samples required.");
+
+  let state = seed >>> 0;
+
+  const rand = () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+
+  function shuffle<T>(a: T[]) {
+    const result = [...a];
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  }
+
+  const unsafe = shuffle(usable.filter(o => o.y === 1));
+  const safe = shuffle(usable.filter(o => o.y === 0));
+
+  if (unsafe.length < 5 || safe.length < 5)
+    return empty("Both classes need at least five records.");
+
+  const u = Math.floor(unsafe.length * .8);
+  const v = Math.floor(safe.length * .8);
+
+  const train = shuffle([
+    ...unsafe.slice(0,u),
+    ...safe.slice(0,v)
+  ]);
+
+  const test = shuffle([
+    ...unsafe.slice(u),
+    ...safe.slice(v)
+  ]);
+
+  const observed = features.map(f =>
+    train.map(o => num(o.r[f]))
+      .filter((x): x is number => x !== null)
+      .sort((a,b) => a-b)
+  );
+
+  const mean = observed.map(a =>
+    a.length ? a.reduce((s,x)=>s+x,0)/a.length : 0
+  );
+
+  const median = observed.map(a =>
+    !a.length ? 0 :
+    a.length % 2 ? a[Math.floor(a.length/2)] :
+    (a[a.length/2-1]+a[a.length/2])/2
+  );
+
+  const methods = [
+    "Complete-case baseline",
+    "Mean imputation",
+    "Median imputation",
+    "Median + missing indicators"
+  ];
+
+  const encode = (r: WaterRow, method: string) => {
+    const values = features.map(f => num(r[f]));
+    const fill = method === "Mean imputation"
+      ? mean : median;
+
+    const x = values.map((v,j)=>v ?? fill[j]);
+
+    return method === "Median + missing indicators"
+      ? [...x,...values.map(v=>v===null?1:0)]
+      : x;
+  };
+
+  const complete = (o: typeof train[number]) =>
+    features.every(f=>num(o.r[f])!==null);
+
+  const experiments: Experiment[] = [];
+
+  for (const method of methods) {
+    const baseline = method === "Complete-case baseline";
+
+    const tr = baseline ? train.filter(complete) : train;
+    const te = baseline ? test.filter(complete) : test;
+
+    if (
+      tr.length < 15 ||
+      te.length < 5 ||
+      new Set(tr.map(o=>o.y)).size < 2 ||
+      new Set(te.map(o=>o.y)).size < 2
+    ) {
+      experiments.push({
+        method,
+        evaluated: te.length,
+        metrics: null,
+        note: "Insufficient usable records from both classes."
+      });
+      continue;
+    }
+
+    const model = fit(
+      tr.map(o=>encode(o.r,method)),
+      tr.map(o=>o.y)
+    );
+
+    const predictions = te.map(o=>
+      model.predict(encode(o.r,method))>=.5?1:0
+    );
+
+    experiments.push({
+      method,
+      evaluated: te.length,
+      metrics: metrics(te.map(o=>o.y),predictions),
+      note: "Unsafe is the positive class. Evaluated "+
+        te.length+" of "+test.length+" test samples."
+    });
+  }
+
+  const method = "Median + missing indicators";
+
+  const model = fit(
+    train.map(o=>encode(o.r,method)),
+    train.map(o=>o.y)
+  );
+
+  const masks = test.map(() =>
+    features.map(()=>rand())
+  );
+
+  const curve = [0,10,20,30,40,50].map(pct=>{
+    const predictions = test.map((o,i)=>{
+      const masked: WaterRow = {...o.r};
+
+      features.forEach((f,j)=>{
+        if(masks[i][j]<pct/100)
+          masked[f]=null;
+      });
+
+      return model.predict(encode(masked,method))>=.5?1:0;
+    });
+
+    return {
+      missingPct:pct,
+      recall:metrics(test.map(o=>o.y),predictions).recall
+    };
+  });
+
+  return {
+    experiments,
+    featureColumns:features,
+    labelColumn:label,
+    labelNote:
+      "Stratified 80/20 holdout. Assumes 0 = unsafe, 1 = potable. "+
+      "Imputation fitted only on training records. "+
+      "Complete-case coverage may differ. "+
+      "Synthetic labels are not independent validation.",
+    curve
+  };
+}
+
+export function nextTestAdvice(rows:WaterRow[],headers:string[]){const c=resolveColumns(headers);return["ph","turbidity","hardness","solids","sulfate","chloramines","conductivity","organic_carbon","trihalomethanes"].map(k=>c[k]?{parameter:c[k],missing:rows.filter(r=>num(r[c[k]])===null).length}:null).filter((x):x is {parameter:string;missing:number}=>!!x&&x.missing>0).map(x=>({...x,missingPct:rows.length?x.missing/rows.length*100:0})).sort((a,b)=>b.missingPct-a.missingPct).slice(0,5)}
+
+export function createPredictor(
+  rows:WaterRow[],
+  headers:string[]
+){
+  const c=resolveColumns(headers);
+  const label=c.potability;
+
+  const features=Object.keys(c)
+    .filter(k=>k!=="potability")
+    .map(k=>c[k]);
+
+  if(!label||features.length<2)return null;
+
+  const train=rows.flatMap(r=>{
+    const y=num(r[label]);
+    return y===0||y===1
+      ?[{r,y:y===0?1:0}]:[];
+  });
+
+  if(train.length<30||
+    new Set(train.map(o=>o.y)).size<2)
+    return null;
+
+  const medians=features.map(f=>{
+    const values=train.map(o=>num(o.r[f]))
+      .filter((v):v is number=>v!==null)
+      .sort((a,b)=>a-b);
+
+    if(!values.length)return 0;
+
+    const mid=Math.floor(values.length/2);
+
+    return values.length%2
+      ?values[mid]
+      :(values[mid-1]+values[mid])/2;
+  });
+
+  const encode=(r:WaterRow)=>{
+    const values=features.map(f=>num(r[f]));
+
+    return [
+      ...values.map((v,i)=>v??medians[i]),
+      ...values.map(v=>v===null?1:0)
+    ];
+  };
+
+  const model=fit(
+    train.map(o=>encode(o.r)),
+    train.map(o=>o.y)
+  );
+
+  return {
+    features,
+    trainingSamples:train.length,
+
+    predict:(r:WaterRow)=>{
+      const observed=features.filter(
+        f=>num(r[f])!==null
+      ).length;
+
+      if(observed<2)return null;
+
+      const probability=model.predict(encode(r));
+
+      return {
+        probability,
+        observed,
+        missing:features.filter(
+          f=>num(r[f])===null
+        ),
+        classification:probability>=.5
+          ?"POTENTIALLY UNSAFE"
+          :"LOWER MODEL-ESTIMATED RISK"
+      };
+    }
+  };
+}
